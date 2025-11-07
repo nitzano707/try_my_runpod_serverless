@@ -3,118 +3,143 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>חלוקת דוברים - RunPod Client</title>
+<title>זיהוי דוברים – RunPod</title>
 <style>
-  body { font-family: Arial, sans-serif; direction: rtl; text-align: center; margin: 30px; }
-  input, button { margin: 8px; padding: 6px; }
+  body { font-family: Arial, sans-serif; text-align: center; margin: 20px; direction: rtl; }
+  input, button { margin: 5px; padding: 6px; }
   table { border-collapse: collapse; margin: 20px auto; width: 80%; }
   th, td { border: 1px solid #ccc; padding: 8px; }
   th { background-color: #f2f2f2; }
 </style>
 </head>
 <body>
+  <h2>🗣️ העלאת אודיו לזיהוי דוברים (RunPod)</h2>
 
-<h2>🎙️ חלוקת דוברים (Client-Side)</h2>
+  <div>
+    <label>RunPod API Key:</label><br>
+    <input type="text" id="apiKey" placeholder="rp_xxx" size="40"><br>
+    <label>Serverless Endpoint ID:</label><br>
+    <input type="text" id="endpointId" placeholder="לדוגמה: e9cbac04-xxx" size="40"><br>
+    <label>S3 Access Key:</label><br>
+    <input type="text" id="s3AccessKey" size="40"><br>
+    <label>S3 Secret Key:</label><br>
+    <input type="password" id="s3SecretKey" size="40"><br><br>
+    <input type="file" id="audioFile" accept="audio/*"><br><br>
+    <button onclick="uploadAndProcess()">🚀 העלה ועבד</button>
+  </div>
 
-<div>
-  <label>API Key:</label><br>
-  <input type="password" id="apiKey" placeholder="הזן את ה-API Key שלך"><br>
-  <label>Endpoint ID:</label><br>
-  <input type="text" id="endpointId" placeholder="הזן Endpoint ID"><br>
-  <label>קובץ אודיו:</label><br>
-  <input type="file" id="audioFile" accept="audio/*"><br>
-  <button onclick="uploadAndAnalyze()">העלה ונתח</button>
-</div>
-
-<div id="status"></div>
-<table id="resultsTable" style="display:none;">
-  <thead><tr><th>דובר</th><th>התחלה (שניות)</th><th>סיום (שניות)</th></tr></thead>
-  <tbody></tbody>
-</table>
+  <div id="status"></div>
+  <div id="result"></div>
 
 <script>
-async function uploadAndAnalyze() {
+async function uploadAndProcess() {
   const apiKey = document.getElementById('apiKey').value.trim();
   const endpointId = document.getElementById('endpointId').value.trim();
-  const file = document.getElementById('audioFile').files[0];
-  const status = document.getElementById('status');
-  const table = document.getElementById('resultsTable');
-  const tbody = table.querySelector('tbody');
-  tbody.innerHTML = '';
-  table.style.display = 'none';
+  const s3Access = document.getElementById('s3AccessKey').value.trim();
+  const s3Secret = document.getElementById('s3SecretKey').value.trim();
+  const fileInput = document.getElementById('audioFile');
+  const statusDiv = document.getElementById('status');
+  const resultDiv = document.getElementById('result');
 
-  if (!apiKey || !endpointId || !file) {
-    alert('אנא מלא את כל השדות ובחר קובץ אודיו.');
+  if (!apiKey || !endpointId || !s3Access || !s3Secret || !fileInput.files.length) {
+    alert("נא למלא את כל השדות ולהעלות קובץ.");
     return;
   }
 
-  status.innerText = '⏫ מעלה קובץ ל-RunPod Storage...';
+  const file = fileInput.files[0];
+  const volumeId = "7s3xaijj0y";
+  const regionEndpoint = "https://s3api-ca-mtl-1.runpod.io";
 
-  // העלאה ישירה ל־RunPod Storage
-  const uploadUrl = `https://api.runpod.ai/v2/${endpointId}/upload`;
-  const formData = new FormData();
-  formData.append('file', file);
+  statusDiv.innerHTML = "📤 מעלה קובץ ל-RunPod Storage...";
 
-  const uploadRes = await fetch(uploadUrl, {
-    method: 'POST',
-    headers: { 'Authorization': `Bearer ${apiKey}` },
-    body: formData
+  // יצירת בקשת העלאה
+  const fileUrl = `${regionEndpoint}/${volumeId}/${encodeURIComponent(file.name)}`;
+  
+  const uploadResp = await fetch(fileUrl, {
+    method: "PUT",
+    headers: {
+      "Content-Type": file.type,
+      "x-amz-acl": "public-read",
+      "Authorization": "Basic " + btoa(`${s3Access}:${s3Secret}`)
+    },
+    body: file
   });
 
-  const uploadData = await uploadRes.json();
-  if (!uploadRes.ok || !uploadData.url) {
-    status.innerText = '❌ שגיאה בהעלאת הקובץ.';
-    console.error(uploadData);
+  if (!uploadResp.ok) {
+    statusDiv.innerHTML = "❌ שגיאה בהעלאת הקובץ ל-RunPod Storage";
     return;
   }
 
-  const fileUrl = uploadData.url;
-  status.innerText = '🎧 מנתח את הקובץ ומזהה דוברים...';
+  statusDiv.innerHTML = "✅ הקובץ הועלה בהצלחה. מתחיל עיבוד...";
 
-  const payload = {
+  // קריאה לשרת ה-Serverless שלך
+  const reqBody = {
     input: {
-      streaming: false,
       model: "ivrit-ai/whisper-large-v3-turbo-ct2",
+      engine: "faster-whisper",
+      streaming: false,
       transcribe_args: {
+        datatype: "url",
         url: fileUrl,
         language: "he",
         diarize: true,
-        output_options: { text: false, word_timestamps: false }
+        verbose: false
       }
     }
   };
 
-  const runRes = await fetch(`https://api.runpod.ai/v2/${endpointId}/runsync`, {
-    method: 'POST',
+  const runpodResp = await fetch(`https://api.runpod.ai/v2/${endpointId}/run`, {
+    method: "POST",
     headers: {
-      'Authorization': `Bearer ${apiKey}`,
-      'Content-Type': 'application/json'
+      "Content-Type": "application/json",
+      "Authorization": `Bearer ${apiKey}`
     },
-    body: JSON.stringify(payload)
+    body: JSON.stringify(reqBody)
   });
 
-  const result = await runRes.json();
-  console.log(result);
-
-  if (!result.output) {
-    status.innerText = '❌ לא התקבל פלט תקין מה-Serverless.';
-    console.error(result);
+  if (!runpodResp.ok) {
+    statusDiv.innerHTML = "❌ שגיאה בשליחת בקשה ל-Serverless.";
     return;
   }
 
-  status.innerText = '✅ ניתוח הושלם. מציג דוברים...';
-  const segments = result.output[0].result.flat();
+  const runpodData = await runpodResp.json();
+  console.log(runpodData);
+  statusDiv.innerHTML = "⏳ מעבד... (נא להמתין כמה שניות)";
 
-  for (const seg of segments) {
-    if (!seg.speakers) continue;
-    const row = document.createElement('tr');
-    row.innerHTML = `<td>${seg.speakers.join(', ')}</td><td>${seg.start.toFixed(2)}</td><td>${seg.end.toFixed(2)}</td>`;
-    tbody.appendChild(row);
+  // נמתין לתוצאה
+  const jobId = runpodData.id;
+  let resultData = null;
+
+  for (let i = 0; i < 20; i++) {
+    await new Promise(r => setTimeout(r, 3000));
+    const pollResp = await fetch(`https://api.runpod.ai/v2/${endpointId}/status/${jobId}`, {
+      headers: { "Authorization": `Bearer ${apiKey}` }
+    });
+    const pollData = await pollResp.json();
+    if (pollData.status === "COMPLETED") {
+      resultData = pollData.output[0].result[0];
+      break;
+    }
   }
 
-  table.style.display = 'table';
+  if (!resultData) {
+    statusDiv.innerHTML = "⚠️ לא התקבלה תוצאה בזמן.";
+    return;
+  }
+
+  statusDiv.innerHTML = "✅ עיבוד הושלם!";
+  resultDiv.innerHTML = buildSpeakerTable(resultData);
+}
+
+function buildSpeakerTable(segments) {
+  let html = `<h3>חלוקת דוברים</h3><table><tr><th>דובר</th><th>התחלה (שניות)</th><th>סיום (שניות)</th></tr>`;
+  const speakers = segments.map(s => ({ speaker: s.speakers[0], start: s.start, end: s.end }));
+  speakers.forEach(sp => {
+    html += `<tr><td>${sp.speaker}</td><td>${sp.start.toFixed(2)}</td><td>${sp.end.toFixed(2)}</td></tr>`;
+  });
+  html += `</table>`;
+  return html;
 }
 </script>
-
 </body>
 </html>
